@@ -17,6 +17,40 @@ from repo_utils import (
 )
 
 _AUTH_USER = object()
+_FEATURE_ALIASES = {
+    "branch-protection": "branch-protection",
+    "bp": "branch-protection",
+    "vulnerability-reporting": "vulnerability-reporting",
+    "vr": "vulnerability-reporting",
+    "secret-scanning": "secret-scanning",
+    "ss": "secret-scanning",
+    "dependabot": "dependabot",
+    "dep": "dependabot",
+    "code-scanning": "code-scanning",
+    "cs": "code-scanning",
+    "immutable-releases": "immutable-releases",
+    "ir": "immutable-releases",
+}
+
+
+def parse_features(raw_values: list[str] | None) -> list[str]:
+    if not raw_values:
+        return []
+    selected: list[str] = []
+    seen: set[str] = set()
+    for value in raw_values:
+        for token in value.split(","):
+            name = token.strip().lower()
+            if not name:
+                raise ValueError(f"Invalid empty feature name in {value!r}")
+            canonical = _FEATURE_ALIASES.get(name)
+            if canonical is None:
+                valid = ", ".join(sorted(set(_FEATURE_ALIASES.values())))
+                raise ValueError(f"Unknown gh secure feature {token.strip()!r}; valid features: {valid}")
+            if canonical not in seen:
+                seen.add(canonical)
+                selected.append(canonical)
+    return selected
 
 
 def parse_args(argv=None):
@@ -33,6 +67,14 @@ def parse_args(argv=None):
     parser.add_argument(
         "--include-archived", action="store_true",
         help="Include archived repositories when using --user",
+    )
+    parser.add_argument(
+        "--features", action="append", default=None, metavar="FEATURES",
+        help="Comma-separated (or repeated) gh secure feature names/shorthands to enable (default: all)",
+    )
+    parser.add_argument(
+        "--dry-run", action="store_true",
+        help="Pass --dry-run to gh secure to preview changes without modifying GitHub settings",
     )
     parser.add_argument(
         "--skip-processed", action="store_true",
@@ -64,6 +106,10 @@ def parse_args(argv=None):
             args.user = validate_github_login(args.user)
         except ValueError as error:
             parser.error(str(error))
+    try:
+        args.features = parse_features(args.features)
+    except ValueError as error:
+        parser.error(str(error))
     if args.audit_report is not None and not args.audit:
         parser.error("--audit-report requires --audit")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
@@ -79,7 +125,18 @@ def parse_args(argv=None):
     return args
 
 
-def secure_repository(repository, timeout):
+def _secure_command(slug: str | None, features: list[str], dry_run: bool) -> list[str]:
+    command = ["gh", "secure"]
+    if slug is not None:
+        command.extend(["--repo", slug])
+    command.append("--yes")
+    if dry_run:
+        command.append("--dry-run")
+    command.extend(features)
+    return command
+
+
+def secure_repository(repository, timeout, features=(), dry_run=False):
     remote_check = run_command(repository, ["git", "remote", "-v"], "remote-check", timeout)
     if remote_check["status"] == "failed":
         return remote_check
@@ -89,11 +146,12 @@ def secure_repository(repository, timeout):
             **remote_check, "status": "skipped", "returncode": None,
             "reason": reason,
         }
-    print(f"Running gh secure --yes: {repository}", flush=True)
-    return run_command(repository, ["gh", "secure", "--yes"], "secure", timeout)
+    command = _secure_command(None, list(features), dry_run)
+    print(f"Running {' '.join(command)}: {repository}", flush=True)
+    return run_command(repository, command, "secure", timeout)
 
 
-def secure_remote_repository(repo, timeout):
+def secure_remote_repository(repo, timeout, features=(), dry_run=False):
     slug = repo["slug"]
     if repo["skip_reason"] is not None:
         return {
@@ -102,8 +160,9 @@ def secure_remote_repository(repo, timeout):
             "stage": "filter", "status": "skipped",
             "reason": repo["skip_reason"],
         }
-    print(f"Running gh secure --repo {slug} --yes", flush=True)
-    result = run_command(Path.cwd(), ["gh", "secure", "--repo", slug, "--yes"], "secure", timeout)
+    command = _secure_command(slug, list(features), dry_run)
+    print(f"Running {' '.join(command)}", flush=True)
+    result = run_command(Path.cwd(), command, "secure", timeout)
     return {**result, "repository": slug}
 
 
@@ -117,7 +176,7 @@ def print_summary(results, report):
     return int(bool(failures))
 
 
-def run_batch(repos, report, timeout, history):
+def run_batch(repos, report, timeout, history, features=(), dry_run=False):
     results = []
     write_report(report, list(history.values()))
     for repository in repos:
@@ -126,7 +185,7 @@ def run_batch(repos, report, timeout, history):
             results.append(previous)
             print(f"  Already processed: {repository.name}", flush=True)
             continue
-        result = secure_repository(repository, timeout)
+        result = secure_repository(repository, timeout, features=features, dry_run=dry_run)
         results.append(result)
         history[str(repository.resolve())] = result
         write_report(report, list(history.values()))
@@ -135,7 +194,7 @@ def run_batch(repos, report, timeout, history):
     return print_summary(results, report)
 
 
-def run_remote_batch(repos, report, timeout, history):
+def run_remote_batch(repos, report, timeout, history, features=(), dry_run=False):
     results = []
     lower_keys = {key.lower(): key for key in history}
     write_report(report, list(history.values()))
@@ -147,7 +206,7 @@ def run_remote_batch(repos, report, timeout, history):
             results.append(previous)
             print(f"  Already processed: {slug}", flush=True)
             continue
-        result = secure_remote_repository(repo, timeout)
+        result = secure_remote_repository(repo, timeout, features=features, dry_run=dry_run)
         results.append(result)
         if existing_key is not None and existing_key != slug:
             del history[existing_key]
@@ -205,7 +264,14 @@ def main(argv=None):
             print(f"Cannot list GitHub repositories: {error}", file=sys.stderr)
             return 2
         try:
-            secure_exit = run_remote_batch(remote_repos, args.report, args.timeout, history)
+            secure_exit = run_remote_batch(
+                remote_repos,
+                args.report,
+                args.timeout,
+                history,
+                features=args.features,
+                dry_run=args.dry_run,
+            )
         except OSError as error:
             print(f"Cannot write report: {error}", file=sys.stderr)
             return 2
@@ -216,7 +282,14 @@ def main(argv=None):
             print(f"Cannot scan directory: {error}", file=sys.stderr)
             return 2
         try:
-            secure_exit = run_batch(repos, args.report, args.timeout, history)
+            secure_exit = run_batch(
+                repos,
+                args.report,
+                args.timeout,
+                history,
+                features=args.features,
+                dry_run=args.dry_run,
+            )
         except OSError as error:
             print(f"Cannot write report: {error}", file=sys.stderr)
             return 2

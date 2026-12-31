@@ -4,7 +4,7 @@ CLI utilities for hardening and auditing collections of GitHub repositories—ei
 local checkouts in a directory or all repositories owned by a GitHub user
 (without needing local clones).
 
-- **`secure_gh.py`** — Runs `gh secure --yes` across local child GitHub repositories or a GitHub user's repositories, with timeouts, JSON reporting, resume support, and an optional `--audit` pass.
+- **`secure_gh.py`** — Runs `gh secure --yes` across local child GitHub repositories or a GitHub user's repositories, with optional `--features`, `--dry-run`, timeouts, JSON reporting, resume support, and an optional `--audit` pass.
 - **`audit_gh.py`** — Runs a read-only compromise and push-access audit across local child GitHub repositories or a GitHub user's repositories without modifying working trees, Git refs, or GitHub settings.
 
 **USE AT YOUR OWN RISK** - I have tested them on my own system but can't guarantee safety elsewhere.
@@ -40,6 +40,12 @@ Secure all repositories owned by the authenticated GitHub user (public + private
 uv run python secure_gh.py --user --audit
 ```
 
+Preview enabling specific features (for example, skipping `branch-protection`) without modifying GitHub settings:
+
+```sh
+uv run python secure_gh.py --user --features vulnerability-reporting,secret-scanning,dependabot,code-scanning --dry-run
+```
+
 Secure repositories for a specific GitHub user (or omit `--audit` to only run `gh secure`):
 
 ```sh
@@ -64,6 +70,8 @@ uv run --project /path/to/secure-gh python /path/to/secure-gh/secure_gh.py /path
 - `--user [LOGIN]` — Target all GitHub repositories owned by `LOGIN`, or the authenticated `gh` user when `LOGIN` is omitted. When targeting the authenticated user (whether omitted or matching your own login), both public and private repositories are included; for other users, public owned repositories are listed.
 - `--include-forks` — Include forked repositories in `--user` mode (skipped by default).
 - `--include-archived` — Include archived repositories in `--user` mode (skipped by default).
+- `--features FEATURES` — Comma-separated (or repeated) `gh secure` feature names or shorthands (`branch-protection`/`bp`, `vulnerability-reporting`/`vr`, `secret-scanning`/`ss`, `dependabot`/`dep`, `code-scanning`/`cs`, `immutable-releases`/`ir`) to pass to `gh secure` instead of enabling all features.
+- `--dry-run` — Pass `--dry-run` to `gh secure` to preview changes without modifying GitHub settings.
 - `--audit` — Run the compromise audit after securing repositories, reusing the generated `secure-gh-report.json`.
 - `--audit-report PATH` — JSON audit report path when using `--audit` (default: `secure-gh-audit-report.json` next to `--report`).
 - `--report PATH` — JSON report output path (default: `secure-gh-report.json` in the current working directory; parent directory must exist).
