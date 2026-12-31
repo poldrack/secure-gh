@@ -320,3 +320,27 @@ def test_audit_cli_rejects_invalid_user_flags(workspace, fake_gh_env):
     assert run_audit(workspace, fake_gh_env, "--include-archived").returncode == 2
     assert run_audit(workspace, fake_gh_env, "--user", "").returncode == 2
     assert run_audit(workspace, fake_gh_env, "--user", "..").returncode == 2
+    assert run_audit(workspace, fake_gh_env, "--org", "..").returncode == 2
+    assert run_audit(workspace, fake_gh_env, "--user", "alice", "--org", "acme").returncode == 2
+    assert run_audit(workspace, fake_gh_env, str(workspace), "--org", "acme").returncode == 2
+
+
+def test_org_mode_audits_org_repos(workspace, fake_gh_env):
+    fake_gh_env["GH_RESPONSES"] = json.dumps({
+        "orgs/acme/repos?per_page=100": {
+            "stdout": json.dumps([
+                {"name": "private-svc", "owner": {"login": "acme"}, "archived": False, "fork": False},
+                {"name": "old-svc", "owner": {"login": "acme"}, "archived": True, "fork": False},
+            ]),
+        },
+        "repos/acme/private-svc/branches?per_page=100": {"stdout": "[]"},
+        "repos/acme/private-svc/activity?activity_type=force_push": {"stdout": "[]"},
+        "repos/acme/private-svc/collaborators": {"stdout": "[]"},
+    })
+    res = run_audit(workspace, fake_gh_env, "--org", "acme")
+    assert res.returncode == 0, res.stderr
+    report = json.loads((workspace / "secure-gh-audit-report.json").read_text())
+    by_repo = {row["repository"]: row for row in report}
+    assert by_repo["acme/private-svc"]["status"] == "ok"
+    assert by_repo["acme/old-svc"]["status"] == "skipped"
+    assert by_repo["acme/old-svc"]["reason"] == "Archived repository"

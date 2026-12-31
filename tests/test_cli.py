@@ -462,3 +462,33 @@ def test_user_mode_resume_matches_slug_case_insensitively_and_avoids_duplicate_l
     # user/repos should only be queried ONCE across both secure and --audit!
     list_calls = [c for c in calls if c[-1] == "user/repos?affiliation=owner&per_page=100"]
     assert len(list_calls) == 1
+
+
+def test_org_mode_secures_org_repos_and_audits(workspace, fake_remote_gh):
+    fake_remote_gh["GH_API"] = json.dumps({
+        "orgs/acme/repos?per_page=100": {
+            "stdout": json.dumps([
+                {"name": "app", "owner": {"login": "acme"}, "archived": False, "fork": False},
+                {"name": "old", "owner": {"login": "acme"}, "archived": True, "fork": False},
+            ]),
+        },
+        "repos/acme/app/branches?per_page=100": {"stdout": "[]"},
+        "repos/acme/app/activity?activity_type=force_push": {"stdout": "[]"},
+        "repos/acme/app/collaborators": {"stdout": "[]"},
+    })
+    res = run_cli(workspace, fake_remote_gh, "--org", "acme", "--audit")
+    assert res.returncode == 0, res.stderr
+    calls = [json.loads(line) for line in Path(fake_remote_gh["CALL_LOG"]).read_text().splitlines()]
+    secure_calls = [c for c in calls if c[0] == "secure"]
+    assert secure_calls == [["secure", "--repo", "acme/app", "--yes"]]
+    list_calls = [c for c in calls if c[-1] == "orgs/acme/repos?per_page=100"]
+    assert len(list_calls) == 1
+    report = {row["repository"]: row for row in read_report(workspace)}
+    assert report["acme/app"]["status"] == "ok"
+    assert report["acme/old"]["status"] == "skipped"
+
+
+def test_org_validation_errors(workspace, fake_remote_gh):
+    assert run_cli(workspace, fake_remote_gh, "--user", "alice", "--org", "acme").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, str(workspace), "--org", "acme").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--org", "..").returncode == 2

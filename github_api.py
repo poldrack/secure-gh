@@ -102,6 +102,18 @@ def _normalize_repo(entry: dict, include_forks: bool, include_archived: bool) ->
     }
 
 
+def _normalize_repos(
+    raw_repos: list[dict], include_forks: bool, include_archived: bool,
+) -> list[dict]:
+    normalized = [
+        repo
+        for entry in raw_repos
+        if isinstance(entry, dict)
+        and (repo := _normalize_repo(entry, include_forks, include_archived)) is not None
+    ]
+    return sorted(normalized, key=lambda r: r["slug"].lower())
+
+
 def list_user_repos(
     user: str | None,
     timeout: float,
@@ -119,11 +131,16 @@ def list_user_repos(
         else:
             endpoint = f"users/{quote(validated, safe='')}/repos?type=owner&per_page=100"
 
-    raw_repos = run_gh_api(endpoint, timeout)
-    normalized = [
-        repo
-        for entry in raw_repos
-        if isinstance(entry, dict)
-        and (repo := _normalize_repo(entry, include_forks, include_archived)) is not None
-    ]
-    return sorted(normalized, key=lambda r: r["slug"].lower())
+    return _normalize_repos(run_gh_api(endpoint, timeout), include_forks, include_archived)
+
+
+def list_org_repos(
+    org: str,
+    timeout: float,
+    include_forks: bool = False,
+    include_archived: bool = False,
+) -> list[dict]:
+    """List repositories belonging to a GitHub organization (including private repos you can access)."""
+    validated = validate_github_login(org)
+    endpoint = f"orgs/{quote(validated, safe='')}/repos?per_page=100"
+    return _normalize_repos(run_gh_api(endpoint, timeout), include_forks, include_archived)

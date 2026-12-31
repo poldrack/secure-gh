@@ -4,7 +4,7 @@ import subprocess
 import sys
 
 from audit.models import RepoTarget
-from audit.sources import GitHubUserSource, LocalFolderSource
+from audit.sources import GitHubOrgSource, GitHubUserSource, LocalFolderSource
 
 
 GIT = shutil.which("git")
@@ -115,3 +115,25 @@ def test_github_user_source_filters_and_uses_secure_report(tmp_path, monkeypatch
     assert "secure-gh report" in by_slug["alice/bad-repo"].skip_reason
     assert by_slug["alice/forked"].skip_reason == "Fork repository"
     assert by_slug["alice/old"].skip_reason == "Archived repository"
+
+
+def test_github_org_source_discovers_org_repos(tmp_path, monkeypatch):
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    gh = bin_dir / "gh"
+    gh.write_text(
+        f"#!{sys.executable}\n"
+        "import json, sys\n"
+        "assert sys.argv[-1] == 'orgs/acme/repos?per_page=100'\n"
+        "print(json.dumps([\n"
+        "  {'name': 'app', 'owner': {'login': 'acme'}, 'archived': False, 'fork': False},\n"
+        "  {'name': 'legacy', 'owner': {'login': 'acme'}, 'archived': True, 'fork': False},\n"
+        "]))\n"
+    )
+    gh.chmod(0o755)
+    monkeypatch.setenv("PATH", str(bin_dir))
+
+    targets = GitHubOrgSource("acme", timeout=10).discover()
+    by_slug = {t.slug: t for t in targets}
+    assert by_slug["acme/app"].skip_reason is None
+    assert by_slug["acme/legacy"].skip_reason == "Archived repository"

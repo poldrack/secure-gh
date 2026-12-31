@@ -1,4 +1,4 @@
-"""Run gh secure --yes across local child Git repositories or a GitHub user's repositories."""
+"""Run gh secure --yes across local child Git repositories or a GitHub user/org's repositories."""
 
 import argparse
 import math
@@ -6,7 +6,7 @@ from pathlib import Path
 import sys
 
 import audit_gh
-from github_api import list_user_repos, validate_github_login
+from github_api import list_org_repos, list_user_repos, validate_github_login
 from repo_utils import (
     load_report,
     remote_skip_reason,
@@ -27,12 +27,16 @@ def parse_args(argv=None):
         help="Secure all GitHub repos owned by LOGIN (or the authenticated gh user if omitted)",
     )
     parser.add_argument(
+        "--org", default=None, metavar="ORG",
+        help="Secure all GitHub repos belonging to organization ORG (including accessible private repos)",
+    )
+    parser.add_argument(
         "--include-forks", action="store_true",
-        help="Include forked repositories when using --user",
+        help="Include forked repositories when using --user or --org",
     )
     parser.add_argument(
         "--include-archived", action="store_true",
-        help="Include archived repositories when using --user",
+        help="Include archived repositories when using --user or --org",
     )
     parser.add_argument(
         "--skip-processed", action="store_true",
@@ -55,20 +59,28 @@ def parse_args(argv=None):
         help="JSON audit report path when using --audit (default: secure-gh-audit-report.json next to --report)",
     )
     args = parser.parse_args(argv)
-    if args.user is not None and args.directory is not None:
-        parser.error("Cannot specify both a directory and --user")
-    if args.user is None and (args.include_forks or args.include_archived):
-        parser.error("--include-forks and --include-archived require --user")
+    is_remote = args.user is not None or args.org is not None
+    if args.user is not None and args.org is not None:
+        parser.error("Cannot specify both --user and --org")
+    if is_remote and args.directory is not None:
+        parser.error("Cannot specify both a directory and --user/--org")
+    if not is_remote and (args.include_forks or args.include_archived):
+        parser.error("--include-forks and --include-archived require --user or --org")
     if args.user is not None and args.user is not _AUTH_USER:
         try:
             args.user = validate_github_login(args.user)
+        except ValueError as error:
+            parser.error(str(error))
+    if args.org is not None:
+        try:
+            args.org = validate_github_login(args.org)
         except ValueError as error:
             parser.error(str(error))
     if args.audit_report is not None and not args.audit:
         parser.error("--audit-report requires --audit")
     if not math.isfinite(args.timeout) or args.timeout <= 0:
         parser.error("--timeout must be a positive finite number")
-    if args.user is None:
+    if not is_remote:
         args.directory = (args.directory or Path.cwd()).resolve()
         if not args.directory.is_dir():
             parser.error(f"Not a directory: {args.directory}")
@@ -162,7 +174,7 @@ def run_remote_batch(repos, report, timeout, history):
 def _run_follow_up_audit(args, remote_repos, history):
     print("\n--- Running compromise audit ---\n", flush=True)
     try:
-        if args.user is not None:
+        if args.user is not None or args.org is not None:
             return audit_gh.audit_remote_repos(
                 remote_repos, history, args.audit_report, args.timeout,
             )
@@ -192,15 +204,24 @@ def main(argv=None):
         return 2
 
     remote_repos = None
-    if args.user is not None:
-        user_login = None if args.user is _AUTH_USER else args.user
+    is_remote = args.user is not None or args.org is not None
+    if is_remote:
         try:
-            remote_repos = list_user_repos(
-                user_login,
-                args.timeout,
-                include_forks=args.include_forks,
-                include_archived=args.include_archived,
-            )
+            if args.org is not None:
+                remote_repos = list_org_repos(
+                    args.org,
+                    args.timeout,
+                    include_forks=args.include_forks,
+                    include_archived=args.include_archived,
+                )
+            else:
+                user_login = None if args.user is _AUTH_USER else args.user
+                remote_repos = list_user_repos(
+                    user_login,
+                    args.timeout,
+                    include_forks=args.include_forks,
+                    include_archived=args.include_archived,
+                )
         except (RuntimeError, ValueError) as error:
             print(f"Cannot list GitHub repositories: {error}", file=sys.stderr)
             return 2
