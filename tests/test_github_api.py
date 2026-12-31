@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from github_api import list_user_repos, parse_paginated_json_array, run_gh_api_object
+from github_api import list_org_repos, list_user_repos, parse_paginated_json_array, run_gh_api_object
 
 
 @pytest.fixture
@@ -97,3 +97,29 @@ def test_list_user_repos_propagates_auth_error_and_rejects_bad_user(fake_gh):
         list_user_repos("..", timeout=10)
     with pytest.raises(ValueError):
         list_user_repos("   ", timeout=10)
+
+
+def test_list_org_repos_queries_org_endpoint_and_filters(fake_gh):
+    write_fake_gh(
+        fake_gh,
+        "import json, sys\n"
+        "endpoint = sys.argv[-1]\n"
+        "assert endpoint == 'orgs/my-org/repos?per_page=100', endpoint\n"
+        "repos = [\n"
+        "  {'name': 'private-app', 'owner': {'login': 'my-org'}, 'archived': False, 'fork': False},\n"
+        "  {'name': 'forked-app', 'owner': {'login': 'my-org'}, 'archived': False, 'fork': True},\n"
+        "  {'name': 'old-app', 'owner': {'login': 'my-org'}, 'archived': True, 'fork': False},\n"
+        "]\n"
+        "print(json.dumps(repos))\n",
+    )
+    repos = list_org_repos("my-org", timeout=10)
+    assert [r["slug"] for r in repos] == ["my-org/forked-app", "my-org/old-app", "my-org/private-app"]
+    assert repos[0]["skip_reason"] == "Fork repository"
+    assert repos[1]["skip_reason"] == "Archived repository"
+    assert repos[2]["skip_reason"] is None
+
+    included = list_org_repos("my-org", timeout=10, include_forks=True, include_archived=True)
+    assert [r["skip_reason"] for r in included] == [None, None, None]
+
+    with pytest.raises(ValueError):
+        list_org_repos("..", timeout=10)

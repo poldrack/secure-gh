@@ -1,11 +1,11 @@
 # secure-gh
 
 CLI utilities for hardening and auditing collections of GitHub repositories—either
-local checkouts in a directory or all repositories owned by a GitHub user
-(without needing local clones).
+local checkouts in a directory, all repositories owned by a GitHub user, or all
+repositories in a GitHub organization (without needing local clones).
 
-- **`secure_gh.py`** — Runs `gh secure --yes` across local child GitHub repositories or a GitHub user's repositories, with timeouts, JSON reporting, resume support, and an optional `--audit` pass.
-- **`audit_gh.py`** — Runs a read-only compromise and push-access audit across local child GitHub repositories or a GitHub user's repositories without modifying working trees, Git refs, or GitHub settings.
+- **`secure_gh.py`** — Runs `gh secure --yes` across local child GitHub repositories, a GitHub user's repositories, or a GitHub organization's repositories, with optional `--features`, `--dry-run`, timeouts, JSON reporting, resume support, and an optional `--audit` pass.
+- **`audit_gh.py`** — Runs a read-only compromise and push-access audit across local child GitHub repositories, a GitHub user's repositories, or a GitHub organization's repositories without modifying working trees, Git refs, or GitHub settings.
 
 **USE AT YOUR OWN RISK** - I have tested them on my own system but can't guarantee safety elsewhere.
 
@@ -29,8 +29,9 @@ uv sync
 
 Runs `gh secure --yes` sequentially across either:
 
-- Every immediate child directory with a `.git` directory or file (including Git worktrees; does not recurse into nested subdirectories), or
-- All GitHub repositories owned by a user (`--user [LOGIN]`), using `gh secure --repo <owner/name> --yes` without requiring local checkouts.
+- Every immediate child directory with a `.git` directory or file (including Git worktrees; does not recurse into nested subdirectories),
+- All GitHub repositories owned by a user (`--user [LOGIN]`), or
+- All GitHub repositories belonging to an organization (`--org ORG`, including accessible private repositories), using `gh secure --repo <owner/name> --yes` without requiring local checkouts.
 
 ### Usage
 
@@ -38,6 +39,12 @@ Secure all repositories owned by the authenticated GitHub user (public + private
 
 ```sh
 uv run python secure_gh.py --user --audit
+```
+
+Preview enabling non-blocking features (skipping `branch-protection`) across a GitHub organization:
+
+```sh
+uv run python secure_gh.py --org <org-name> --features vulnerability-reporting,secret-scanning,dependabot,code-scanning --dry-run
 ```
 
 Secure repositories for a specific GitHub user (or omit `--audit` to only run `gh secure`):
@@ -60,10 +67,13 @@ uv run --project /path/to/secure-gh python /path/to/secure-gh/secure_gh.py /path
 
 ### Options
 
-- `directory` — Optional directory containing child repositories (default: current working directory when `--user` is not set; cannot be combined with `--user`).
+- `directory` — Optional directory containing child repositories (default: current working directory when neither `--user` nor `--org` is set; cannot be combined with `--user` or `--org`).
 - `--user [LOGIN]` — Target all GitHub repositories owned by `LOGIN`, or the authenticated `gh` user when `LOGIN` is omitted. When targeting the authenticated user (whether omitted or matching your own login), both public and private repositories are included; for other users, public owned repositories are listed.
-- `--include-forks` — Include forked repositories in `--user` mode (skipped by default).
-- `--include-archived` — Include archived repositories in `--user` mode (skipped by default).
+- `--org ORG` — Target all GitHub repositories belonging to organization `ORG` via `/orgs/<ORG>/repos` (includes accessible private repositories; cannot be combined with `--user` or `directory`).
+- `--include-forks` — Include forked repositories in `--user` / `--org` mode (skipped by default).
+- `--include-archived` — Include archived repositories in `--user` / `--org` mode (skipped by default).
+- `--features FEATURES` — Comma-separated (or repeated) `gh secure` feature names or shorthands (`branch-protection`/`bp`, `vulnerability-reporting`/`vr`, `secret-scanning`/`ss`, `dependabot`/`dep`, `code-scanning`/`cs`, `immutable-releases`/`ir`) to pass to `gh secure` instead of enabling all features.
+- `--dry-run` — Pass `--dry-run` to `gh secure` to preview changes without modifying GitHub settings.
 - `--audit` — Run the compromise audit after securing repositories, reusing the generated `secure-gh-report.json`.
 - `--audit-report PATH` — JSON audit report path when using `--audit` (default: `secure-gh-audit-report.json` next to `--report`).
 - `--report PATH` — JSON report output path (default: `secure-gh-report.json` in the current working directory; parent directory must exist).
@@ -72,7 +82,7 @@ uv run --project /path/to/secure-gh python /path/to/secure-gh/secure_gh.py /path
 
 ### Behavior & Reporting
 
-- **Remote & account filtering:** In local mode, each repository is checked with `git remote -v`; repositories without a `github.com` fetch remote (e.g., Bitbucket, GitLab, local paths, or GitHub Enterprise hosts) are recorded as `skipped`. In `--user` mode, forks and archived repositories are recorded as `skipped` unless `--include-forks` / `--include-archived` are set.
+- **Remote & account filtering:** In local mode, each repository is checked with `git remote -v`; repositories without a `github.com` fetch remote (e.g., Bitbucket, GitLab, local paths, or GitHub Enterprise hosts) are recorded as `skipped`. In `--user` and `--org` modes, forks and archived repositories are recorded as `skipped` unless `--include-forks` / `--include-archived` are set.
 - **Timeouts & isolation:** Commands run non-interactively (`stdin` closed). On timeout, the command's process group is terminated, captured output and a failure reason are saved, and processing continues. A timed-out command may have made partial changes before termination.
 - **Incremental JSON report:** Updated after each repository with repository path or `owner/repo` slug, exit code, `stdout`, `stderr`, `status` (`ok`, `failed`, or `skipped`), and `stage` (`remote-check`, `filter`, or `secure`). With `--skip-processed`, existing records are preserved; an invalid report stops execution without overwriting it.
 
@@ -84,9 +94,10 @@ uv run --project /path/to/secure-gh python /path/to/secure-gh/secure_gh.py /path
 
 ## Compromise & Access Audit (`audit_gh.py`)
 
-Runs a read-only audit across local child GitHub repositories or all repositories
-owned by a GitHub user (`--user [LOGIN]`) to check for common compromise
-indicators and unexpected push access:
+Runs a read-only audit across local child GitHub repositories, all repositories
+owned by a GitHub user (`--user [LOGIN]`), or all repositories in a GitHub
+organization (`--org ORG`) to check for common compromise indicators and
+unexpected push access:
 
 1. **Force-push activity:** Queries `gh api --paginate repos/<owner>/<repo>/activity?activity_type=force_push` and prints a link to `<repo>/activity?activity_type=force_push`.
 2. **Long `*.config.*` lines across every branch:** Inspects every branch read-only (via local Git objects in local mode, or via the GitHub Branches/Trees/Blobs APIs in `--user` mode—never modifying working trees or cloning to disk) and flags any `*.config.*` file anywhere in the repository with a line longer than 1,000 characters.
@@ -107,6 +118,12 @@ Audit repositories for a specific GitHub user:
 uv run python audit_gh.py --user <username> --report /path/to/secure-gh-audit-report.json
 ```
 
+Audit all repositories in a GitHub organization (including accessible private repos):
+
+```sh
+uv run python audit_gh.py --org <org-name>
+```
+
 Audit local child repositories in a directory:
 
 ```sh
@@ -115,10 +132,11 @@ uv run python audit_gh.py /path/to/repos --timeout 60
 
 ### Options
 
-- `directory` — Optional directory containing child repositories (default: current working directory when `--user` is not set; cannot be combined with `--user`).
+- `directory` — Optional directory containing child repositories (default: current working directory when neither `--user` nor `--org` is set; cannot be combined with `--user` or `--org`).
 - `--user [LOGIN]` — Audit all GitHub repositories owned by `LOGIN` (or the authenticated `gh` user if omitted) via the GitHub API without local clones.
-- `--include-forks` — Include forked repositories in `--user` mode (skipped by default).
-- `--include-archived` — Include archived repositories in `--user` mode (skipped by default).
+- `--org ORG` — Audit all GitHub repositories belonging to organization `ORG` (including accessible private repos) via the GitHub API without local clones.
+- `--include-forks` — Include forked repositories in `--user` / `--org` mode (skipped by default).
+- `--include-archived` — Include archived repositories in `--user` / `--org` mode (skipped by default).
 - `--report PATH` — JSON audit report path (default: `secure-gh-audit-report.json`).
 - `--secure-report PATH` — Path to an existing `secure-gh-report.json` used to skip repositories previously marked `skipped` or `failed`. If omitted, `<directory>/secure-gh-report.json` (or `./secure-gh-report.json` in `--user` mode) is loaded automatically when present.
 - `--no-secure-report` — Ignore `secure-gh-report.json` even if present and audit all discovered repositories.

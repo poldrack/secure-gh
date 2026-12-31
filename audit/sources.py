@@ -3,7 +3,7 @@
 from pathlib import Path
 
 from audit.models import RepoTarget
-from github_api import list_user_repos
+from github_api import list_org_repos, list_user_repos
 from repo_utils import (
     extract_github_remote,
     remote_skip_reason,
@@ -61,18 +61,16 @@ class LocalFolderSource:
         return [self._discover_repo(repo) for repo in repositories(self.directory)]
 
 
-class GitHubUserSource:
-    """Discover GitHub repositories owned by a user via `gh api`."""
+class _GitHubRemoteSource:
+    """Shared target-conversion logic for remote GitHub repository sources."""
 
     def __init__(
         self,
-        user: str | None,
         timeout: float,
         include_forks: bool = False,
         include_archived: bool = False,
         secure_history: dict[str, dict] | None = None,
     ) -> None:
-        self.user = user
         self.timeout = timeout
         self.include_forks = include_forks
         self.include_archived = include_archived
@@ -97,9 +95,58 @@ class GitHubUserSource:
     def targets_from_repos(self, repos: list[dict]) -> list[RepoTarget]:
         return [self._to_target(repo) for repo in repos]
 
+
+class GitHubUserSource(_GitHubRemoteSource):
+    """Discover GitHub repositories owned by a user via `gh api`."""
+
+    def __init__(
+        self,
+        user: str | None,
+        timeout: float,
+        include_forks: bool = False,
+        include_archived: bool = False,
+        secure_history: dict[str, dict] | None = None,
+    ) -> None:
+        super().__init__(
+            timeout,
+            include_forks=include_forks,
+            include_archived=include_archived,
+            secure_history=secure_history,
+        )
+        self.user = user
+
     def discover(self) -> list[RepoTarget]:
         repos = list_user_repos(
             self.user,
+            self.timeout,
+            include_forks=self.include_forks,
+            include_archived=self.include_archived,
+        )
+        return self.targets_from_repos(repos)
+
+
+class GitHubOrgSource(_GitHubRemoteSource):
+    """Discover GitHub repositories belonging to an organization via `gh api`."""
+
+    def __init__(
+        self,
+        org: str,
+        timeout: float,
+        include_forks: bool = False,
+        include_archived: bool = False,
+        secure_history: dict[str, dict] | None = None,
+    ) -> None:
+        super().__init__(
+            timeout,
+            include_forks=include_forks,
+            include_archived=include_archived,
+            secure_history=secure_history,
+        )
+        self.org = org
+
+    def discover(self) -> list[RepoTarget]:
+        repos = list_org_repos(
+            self.org,
             self.timeout,
             include_forks=self.include_forks,
             include_archived=self.include_archived,

@@ -462,3 +462,53 @@ def test_user_mode_resume_matches_slug_case_insensitively_and_avoids_duplicate_l
     # user/repos should only be queried ONCE across both secure and --audit!
     list_calls = [c for c in calls if c[-1] == "user/repos?affiliation=owner&per_page=100"]
     assert len(list_calls) == 1
+
+
+def test_org_mode_with_features_and_dry_run(workspace, fake_remote_gh):
+    fake_remote_gh["GH_API"] = json.dumps({
+        "orgs/acme/repos?per_page=100": {
+            "stdout": json.dumps([
+                {"name": "app", "owner": {"login": "acme"}, "archived": False, "fork": False},
+                {"name": "old", "owner": {"login": "acme"}, "archived": True, "fork": False},
+            ]),
+        },
+        "repos/acme/app/branches?per_page=100": {"stdout": "[]"},
+        "repos/acme/app/activity?activity_type=force_push": {"stdout": "[]"},
+        "repos/acme/app/collaborators": {"stdout": "[]"},
+    })
+    res = run_cli(
+        workspace, fake_remote_gh,
+        "--org", "acme",
+        "--features", "vr,ss,dep",
+        "--features", "code-scanning,ss",
+        "--dry-run",
+        "--audit",
+    )
+    assert res.returncode == 0, res.stderr
+    calls = [json.loads(line) for line in Path(fake_remote_gh["CALL_LOG"]).read_text().splitlines()]
+    secure_calls = [c for c in calls if c[0] == "secure"]
+    assert secure_calls == [[
+        "secure", "--repo", "acme/app", "--yes", "--dry-run",
+        "vulnerability-reporting", "secret-scanning", "dependabot", "code-scanning",
+    ]]
+    list_calls = [c for c in calls if c[-1] == "orgs/acme/repos?per_page=100"]
+    assert len(list_calls) == 1
+    report = {row["repository"]: row for row in read_report(workspace)}
+    assert report["acme/app"]["status"] == "ok"
+    assert report["acme/old"]["status"] == "skipped"
+
+
+def test_local_mode_forwards_features_and_dry_run(workspace, fake_gh):
+    repo = make_repo(workspace, "app")
+    res = run_cli(workspace, fake_gh, "--features", "bp,dep", "--dry-run", str(workspace))
+    assert res.returncode == 0, res.stderr
+    calls = [json.loads(line) for line in Path(fake_gh["CALL_LOG"]).read_text().splitlines()]
+    assert calls == [[str(repo), ["secure", "--yes", "--dry-run", "branch-protection", "dependabot"]]]
+
+
+def test_org_and_features_validation_errors(workspace, fake_remote_gh):
+    assert run_cli(workspace, fake_remote_gh, "--user", "alice", "--org", "acme").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, str(workspace), "--org", "acme").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--org", "..").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--features", "unknown-feature").returncode == 2
+    assert run_cli(workspace, fake_remote_gh, "--features", "bp,").returncode == 2

@@ -76,7 +76,7 @@ def test_capture_command_decodes_utf8_in_c_locale(tmp_path):
         "from repo_utils import capture_command\n"
         "rc, out, err, timed_out = capture_command(\n"
         "    pathlib.Path('.'),\n"
-        "    [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(\"caf\\u00e9 \\u4e2d\\u6587\".encode(\"utf-8\"))'],\n"
+        "    [sys.executable, '-c', 'import sys; sys.stdout.buffer.write(b\"caf\\\\xc3\\\\xa9 \\\\xe4\\\\xb8\\\\xad\\\\xe6\\\\x96\\\\x87\")'],\n"
         "    10,\n"
         ")\n"
         "assert rc == 0 and not timed_out\n"
